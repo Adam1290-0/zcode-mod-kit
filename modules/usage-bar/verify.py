@@ -22,10 +22,25 @@ def main() -> int:
     if not entry.is_file():
         print(f"[{SLUG}] not injected (no index.js)")
         return 1
-    injected = LINE_ANCHOR in entry.read_bytes()
-    if not injected:
+    data = entry.read_bytes()
+    if LINE_ANCHOR not in data:
         print(f"[{SLUG}] not injected")
         return 1
+
+    # The line must point at THIS user's runtime dir. A profile rename or a move
+    # to another machine leaves an old file:// URI in the asar; the marker still
+    # matches, so the old check reported "injected" while the loader imported a
+    # path that no longer exists and the statusbar silently never appeared.
+    import re
+    m = re.search(rb'import\("([^"]+inject-main\.cjs)"\)', data)
+    want_uri = (RUNTIME_DIR / "inject-main.cjs").as_uri().encode()
+    if not m:
+        print(f"[{SLUG}] STALE: injection line present but its URI is unreadable")
+        return 2
+    if m.group(1) != want_uri:
+        print(f"[{SLUG}] STALE: injection line points at {m.group(1).decode()} "
+              f"(expected {want_uri.decode()})")
+        return 2
 
     # The injected line only points at the runtime dir. If those files are
     # missing or stale the module is broken while still reading as "injected",

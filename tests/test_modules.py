@@ -464,6 +464,34 @@ def main():
         else:
             check("usage-bar: config python_path seeded real", False, "no config.json")
 
+        # The injected import line must point at THIS profile's runtime dir.
+        # A rename/move leaves an old file:// URI that still contains
+        # "inject-main.cjs", so the marker-only check used to say "injected"
+        # while the loader imported a path that no longer existed.
+        work2 = tmp / "usage-uri" / "unpacked"
+        make_tree(work2)
+        envU = dict(os.environ)
+        envU["USERPROFILE"] = str(tmp / "usage-uri" / "home")
+        udir = module("usage-bar")
+        uargs = ["--dir", str(work2)]
+        rc, out = run(udir / "inject.py", uargs, envU)
+        check("usage-uri: inject exit 0", rc == 0, out[-200:])
+        rc, out = run(udir / "verify.py", uargs, envU)
+        check("usage-uri: verify exit 0 after a clean inject", rc == 0, out[-200:])
+        entry2 = work2 / "out" / "main" / "index.js"
+        tampered = entry2.read_bytes().replace(
+            b"plugins/usage-bar/inject-main.cjs",
+            b"plugins/OLD-profile/inject-main.cjs")
+        if tampered != entry2.read_bytes():
+            entry2.write_bytes(tampered)
+            rc, out = run(udir / "verify.py", uargs, envU)
+            check("usage-uri: foreign URI -> exit 2 (not 0, not 1)",
+                  rc == 2, "rc=%r %s" % (rc, out[-200:]))
+            check("usage-uri: stale message names the expected path",
+                  "expected" in out, out[-200:])
+        else:
+            check("usage-uri: could not tamper (fixture shape changed)", False)
+
         # ---- 10. zombie-cleanup ---------------------------------------------
         zpayload = (
             b"function(){try{require(\"child_process\").spawn(\"powershell\","

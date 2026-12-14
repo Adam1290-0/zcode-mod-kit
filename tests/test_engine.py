@@ -373,6 +373,42 @@ def main():
     check("intro: no function rebinds the global t() helper",
           not shadowed, str(shadowed))
 
+    # ---- broken module.json must not vanish silently ----------------------
+    print("\n--- load_modules: a broken manifest is reported, not swallowed")
+    import tempfile as _tf
+    mroot = Path(_tf.mkdtemp(prefix="zmodload_"))
+    try:
+        (mroot / "good").mkdir()
+        (mroot / "good" / "module.json").write_text(
+            '{"slug":"good","version":"1","order":10}', encoding="utf-8")
+        (mroot / "badjson").mkdir()
+        (mroot / "badjson" / "module.json").write_text(
+            '{"slug": "x", oops}', encoding="utf-8")
+        (mroot / "noslug").mkdir()
+        (mroot / "noslug" / "module.json").write_text(
+            '{"version": "1"}', encoding="utf-8")
+        old = M.MODULES_DIR
+        buf = _io2.StringIO()
+        real_out = sys.stdout
+        M.MODULES_DIR = mroot
+        sys.stdout = buf
+        try:
+            loaded = M.load_modules()
+            text = buf.getvalue()
+        finally:
+            M.MODULES_DIR = old
+            sys.stdout = real_out
+        check("load_modules: the good manifest still loads",
+              [m["slug"] for m in loaded] == ["good"], str(loaded))
+        check("load_modules: broken JSON is announced", "badjson" in text,
+              text[-300:])
+        check("load_modules: a manifest without slug is announced",
+              "noslug" in text, text[-300:])
+        check("load_modules: warning says what went wrong",
+              "could not be loaded" in text, text[-300:])
+    finally:
+        shutil.rmtree(mroot, ignore_errors=True)
+
     print(f"\n===== {_passed} passed, {_failed} failed =====")
     return 1 if _failed else 0
 

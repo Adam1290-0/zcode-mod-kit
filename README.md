@@ -227,6 +227,10 @@ Runtime files (wrapper.js, auth-token, route-overrides.json, zusage pump) live u
 - ✨ **其余模块零改动**：route-override 1.0.10、pin 1.0.9、account-switcher 1.0.9、usage-bar 0.9.0、usage-stats-fallback 1.1.1、voice-input 1.2.0、snapshot-kill 1.1.0（上游仍无快照子系统，`[NOT-NEEDED]`）
   - route-override 额外验证：4.2.0 里 `globalThis.fetch` 从 6 处增到 12 处（SDK 4.0.27 与 4.0.69 并存），惰性引用与 `.bind()` 两种取用形态都被 wrapper 覆盖
   - usage-stats-fallback 锚点变量 `P` → `A`，语义正则自动跟上（连续第四个版本零改动）
+  - **已知边界**：pin 不覆盖 Google 格式（`google-interactions` / `google-generative-ai` / `streamGenerateContent`）。接入 Gemini 渠道时 pin 内容不会注入，UI 会提示未覆盖。本机没有 Gemini 渠道可验证，故未实现
+- 🐛 **voice-input v1.2.1**：sidecar manager 的 `server.listen` 补 `error` 处理与端口重试——原先 `findFreePort` 探测与实际 listen 之间的抢占会触发未捕获的 `error` 事件，**直接带走整个 ZCode 主进程**；转写请求加 90 秒上限，避免 sidecar 假死时 `busy` 永久为真、发送守卫吞掉所有 Enter
+- 🐛 **usage-bar v0.9.1**：verify 增加 import 行 URI 校验。用户目录改名或迁移后，旧 `file://` 路径仍含 `inject-main.cjs`，只查标记会误判「已注入」，而加载器实际指向不存在的文件，状态条静默消失
+- 🐛 **modkit**：`module.json` 解析失败不再静默跳过（模块会无声消失），改为在菜单上方列出损坏的清单与原因
 - 🧪 **360 项测试全绿**（engine 55 + modules 196 + edge 70 + incident 39）；别名白名单补入 4.2.0 的 `nP/$c/Lj`，edit-resend 的测试 mock 更新为 4.2.0 形状
 - 🧪 **真机 4.2.0 端到端**：10 模块注入 / verify / 二次注入幂等 / 卸载 / 6 处写入目标字节级还原
 - 🧪 **真实启动握手**：干净 / 五模块全打 / 还原后三种状态各跑一次 `--prepare-storage` worker，均返回 `storagePrepared`，无 `is not defined`

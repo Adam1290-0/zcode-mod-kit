@@ -278,7 +278,17 @@ def verify(out_dir: Path) -> int:
                     log("out/main/index.js: import does not point at voice-main.cjs")
                     ok = False
                 else:
-                    log("out/main/index.js: dynamic import OK")
+                    # It must point at THIS user's runtime dir. An old profile
+                    # path still contains "voice-main.cjs", so the substring
+                    # check passed while the loader imported a file that no
+                    # longer exists - the mic button then did nothing at all.
+                    want = (RUNTIME_DIR / "voice-main.cjs").as_uri()
+                    if want not in uri:
+                        log("out/main/index.js: STALE - import points at a "
+                            "different runtime dir (expected %s)" % want)
+                        stale = True
+                    else:
+                        log("out/main/index.js: dynamic import OK")
 
     # runtime files: existence is NOT enough. The mod-kit outer skip gate
     # trusts this verifier, so a stale deployed copy would be skipped forever

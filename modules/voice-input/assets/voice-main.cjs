@@ -385,6 +385,31 @@ function boot() {
       if (req.method === 'POST' && url.pathname === '/stop') { stopSidecar(); return json(200, { ok: true }); }
       json(404, { ok: false, error: 'not found' });
     });
+    // findFreePort() probes by binding, then closes; between that probe and
+    // this listen the port can be taken. Without an 'error' handler Node emits
+    // an unhandled "error" event and the WHOLE ZCode main process dies - one
+    // unlucky race and the editor disappears. Retry on the next free port.
+    var listenAttempts = 0;
+    var rebind = function (err) {
+      if (err && err.code === 'EADDRINUSE' && listenAttempts < 20) {
+        listenAttempts += 1;
+        findFreePort(function (e2, next) {
+          if (e2 || !next) {
+            LOG('manager: no free port after ' + listenAttempts + ' retries');
+            return;
+          }
+          LOG('manager port ' + port + ' taken, retrying on ' + next +
+              ' (' + listenAttempts + ')');
+          port = next;
+          setTimeout(function () {
+            try { server.listen(port, '127.0.0.1'); } catch (_) {}
+          }, 150);
+        });
+        return;
+      }
+      LOG('manager listen failed: ' + (err && err.message));
+    };
+    server.on('error', rebind);
     server.listen(port, '127.0.0.1', () => {
       fs.writeFileSync(path.join(DIR, 'manager.port'), String(port));
       LOG(`manager listening on 127.0.0.1:${port}`);

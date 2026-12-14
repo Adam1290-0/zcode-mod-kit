@@ -1,11 +1,15 @@
 {
   "slug": "usage-bar",
   "display_name": "Token 用量悬浮条",
-  "version": "0.9.0",
-  "description": "zusage statusbar: per-window overlay with today's token / request / tool-call counts, fed by a resident python pump",
+  "version": "0.9.1",
+  "description": "zusage statusbar: per-window overlay with today's token / request / tool-call counts, fed by a resident python pump 4.2.0: verify now checks the injected import URI matches this profile's runtime dir (a moved profile used to read as 'injected' while loading a dead path).",
   "order": 60,
-  "targets": ["asar"],
-  "markers": ["zusage"],
+  "targets": [
+    "asar"
+  ],
+  "markers": [
+    "zusage"
+  ],
   "attribution": {
     "derived_from": "xhwxt/zcode-token-usage-statusbar",
     "url": "https://github.com/xhwxt/zcode-token-usage-statusbar",

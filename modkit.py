@@ -677,16 +677,34 @@ def show_cursor():
 # ---------------------------------------------------------------------------
 
 def load_modules():
+    """Load every modules/*/module.json.
+
+    A broken module.json used to `continue` silently, so the module simply
+    vanished from the menu - no line, no warning, and the user had no way to
+    tell whether it was never installed or just broken. Report it instead; the
+    menu still opens with the modules that did parse.
+    """
     mods = []
+    broken = []
     for d in sorted(MODULES_DIR.iterdir()):
         mj = d / "module.json"
         if d.is_dir() and mj.exists():
             try:
                 m = json.loads(mj.read_text(encoding="utf-8"))
-            except Exception:
+            except Exception as exc:
+                broken.append((d.name, str(exc)))
+                continue
+            if not m.get("slug"):
+                broken.append((d.name, "missing 'slug'"))
                 continue
             m["_dir"] = d
             mods.append(m)
+    if broken:
+        print(c(RED, "  [WARN] %d module(s) could not be loaded:" % len(broken)))
+        for name, why in broken:
+            print(c(YELLOW, "    %-24s %s" % (name, why[:90])))
+        print(c(DIM, "    fix the module.json, or delete the folder to hide it."))
+        print()
     mods.sort(key=lambda m: m.get("order", 50))
     return mods
 

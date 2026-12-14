@@ -655,11 +655,23 @@
 
   // ---- transcription ----
   function transcribeBody(body) {
+    // A fetch with no deadline leaves busy=true forever if the sidecar accepts
+    // the connection but never answers, and the send guard then swallows every
+    // Enter. 90s is well past the worst final-pass decode on a slow machine.
+    var ac = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    var timer = ac ? setTimeout(function () { try { ac.abort(); } catch (_) {} }, 90000) : 0;
     return fetch(SIDE + '/transcribe?rate=16000', {
       method: 'POST',
       headers: { 'x-voice-token': TOKEN, 'content-type': 'application/octet-stream' },
       body: body,
-    }).then(function (r) { return r.json(); });
+      signal: ac ? ac.signal : undefined,
+    }).then(function (r) {
+      if (timer) clearTimeout(timer);
+      return r.json();
+    }).catch(function (e) {
+      if (timer) clearTimeout(timer);
+      throw e;
+    });
   }
   function startRealtime() {
     realtimeTimer = setInterval(function () {

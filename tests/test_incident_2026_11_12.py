@@ -170,10 +170,13 @@ def test_schema_alias_resolution():
     check(f"this cjs's alias triple {triple} is one the module knows",
           triple in KNOWN, str(triple))
     # The modelSelection alias must really be a zod schema in this bundle.
+    # \b cannot anchor an alias that starts with "$" (a non-word character), so
+    # use explicit identifier lookarounds - 4.2.0's alias is $c.
     ms = aliases["modelSelection"]
+    alias_re = r"(?<![\w$])" + re.escape(ms) + r"\.optional\(\)"
+    n_alias = len(re.findall(alias_re, cjs))
     check("%s.optional() appears many times (real zod alias)" % ms,
-          len(re.findall(r"\b" + re.escape(ms) + r"\.optional\(\)", cjs)) > 10,
-          "count=%d" % len(re.findall(r"\b" + re.escape(ms) + r"\.optional\(\)", cjs)))
+          n_alias > 10, "count=%d" % n_alias)
     check("Nl is NOT a zod schema (the original bug)",
           len(re.findall(r"\bNl\.optional\(\)", cjs)) == 0)
 

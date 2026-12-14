@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import sys
 import tempfile
 from pathlib import Path
@@ -28,6 +29,9 @@ SLUG = "zombie-cleanup"
 RUNTIME_DIR = Path(os.path.expanduser("~/.zcode/plugins/zombie-cleanup"))
 CLEANUP_SCRIPT_NAME = "cleanup_mcp_zombies.ps1"
 DAEMON_SCRIPT_NAME = "mcp-cleanup-daemon.ps1"
+LAUNCHER_NAME = "launch-hidden.vbs"
+LAUNCHER = str((RUNTIME_DIR / LAUNCHER_NAME).as_posix())
+DAEMON_LOCK_NAME = "zcode-mcp-daemon.lock"
 # Task created by earlier module versions. Removed on sight: it flashed a
 # console window every hour and its orphan rule could never match.
 LEGACY_TASK_NAME = "ZCode-MCP-Zombie-Cleanup"
@@ -53,21 +57,29 @@ MARKER = b"zcode-zombie-cleanup"
 
 
 def _payload_for(script: str) -> bytes:
-    """The injected function(){}() snippet for a given script path.
+    """The injected function(){}() snippet for a given cleanup-script path.
 
-    Launched through `conhost.exe --headless`: `powershell -WindowStyle Hidden`
-    still creates the console window before applying the style, so the shutdown
-    path flashed a window too (measured 2026-11-25). `--headless` was measured
-    at 0 visible windows.
+    Launched through `wscript.exe` + launch-hidden.vbs (WScript.Shell.Run with
+    window style 0). Both earlier launchers failed in the field:
+
+      * `powershell -WindowStyle Hidden` shows the console for ~5s before the
+        style applies, i.e. a visible flash on every ZCode exit;
+      * `conhost.exe --headless powershell ...` dies immediately when spawned
+        from a job-owned parent (ZCode and the installer both are), so the
+        hook never executed at all - the cleanup log had zero
+        `tag=zcode-exit` lines in three weeks.
+
+    Arguments stay separate array elements so the launcher-agnostic
+    PAYLOAD_RE in uninject.py keeps matching ("-File","<path>").
     """
-    return (
-        b"function(){try{require(\"child_process\").spawn(\"conhost\","
-        b"[\"--headless\",\"powershell.exe\",\"-NoProfile\","
-        b"\"-ExecutionPolicy\",\"Bypass\","
-        b"\"-File\",\"" + script.encode() + b"\",\"-Tag\",\"zcode-exit\","
-        b"\"-Trigger\",\"exit\"],"
-        b"{detached:true,stdio:\"ignore\"}).unref()}catch(e){}}()"
-    )
+    args = ["//nologo", LAUNCHER, "powershell.exe", "-NoProfile",
+            "-ExecutionPolicy", "Bypass", "-File", script,
+            "-Tag", "zcode-exit", "-Trigger", "exit"]
+    arr = b",".join(b'"' + a.encode("utf-8") + b'"' for a in args)
+    return (b"function(){try{require(\"child_process\").spawn(\"wscript\",["
+            + arr +
+            b"],{detached:true,stdio:\"ignore\",windowsHide:true}).unref()}"
+            b"catch(e){}}()")
 
 
 def _payload() -> bytes:
@@ -153,13 +165,14 @@ def node_check(data: bytes) -> bool:
 
 
 def deploy_script() -> Path:
-    """Copy the cleanup script into the persistent runtime dir.
+    """Copy the cleanup script, daemon and hidden launcher into the runtime dir.
 
-    The injected powershell call has to resolve on every machine, so the
-    script ships with the module and is copied somewhere stable rather than
-    being referenced from a per-user path in the repo.
+    The injected powershell call has to resolve on every machine, so these ship
+    with the module and are copied somewhere stable rather than being
+    referenced from a per-user path in the repo.
     """
-    src = Path(__file__).resolve().parent / "assets" / CLEANUP_SCRIPT_NAME
+    assets = Path(__file__).resolve().parent / "assets"
+    src = assets / CLEANUP_SCRIPT_NAME
     if not src.is_file():
         fail(f"cleanup script asset missing: {src}")
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
@@ -167,45 +180,114 @@ def deploy_script() -> Path:
     shutil.copy2(src, dst)
     log(f"deployed cleanup script -> {dst}")
 
-    # Ship it unconditionally: verify.py requires this file to exist, so a
+    # Ship every deployed asset unconditionally: verify.py checks them, so a
     # missing asset would make verify fail forever and (worse) make uninstall
-    # read the module as "not injected" and skip the cjs cleanup. A missing
-    # asset is a broken checkout, not a reason to degrade silently.
-    daemon_src = (Path(__file__).resolve().parent / "assets"
-                  / DAEMON_SCRIPT_NAME)
-    if not daemon_src.is_file():
-        fail(f"daemon script asset missing: {daemon_src}")
-    daemon_dst = RUNTIME_DIR / DAEMON_SCRIPT_NAME
-    shutil.copy2(daemon_src, daemon_dst)
-    start_daemon(daemon_dst)
+    # read the module as "not injected" and skip the cjs cleanup.
+    for name in (DAEMON_SCRIPT_NAME, LAUNCHER_NAME):
+        a = assets / name
+        if not a.is_file():
+            fail(f"runtime asset missing: {a}")
+        shutil.copy2(a, RUNTIME_DIR / name)
+        log(f"deployed {name} -> {RUNTIME_DIR / name}")
+
+    start_daemon(RUNTIME_DIR / DAEMON_SCRIPT_NAME)
     return dst
+
+
+def _daemon_pid() -> int | None:
+    """PID recorded in the daemon lock file, if the holder is still alive."""
+    import tempfile
+    lock = Path(tempfile.gettempdir()) / DAEMON_LOCK_NAME
+    try:
+        pid = int(lock.read_text(encoding="ascii", errors="replace").strip())
+    except Exception:
+        return None
+    try:
+        out = subprocess.run(["tasklist", "/FI", "PID eq %d" % pid],
+                             capture_output=True, text=True, timeout=30,
+                             encoding="utf-8", errors="replace").stdout
+    except Exception:
+        return None
+    return pid if str(pid) in out else None
+
+
+def _launch_hidden(args: list, label: str) -> bool:
+    """Spawn through launch-hidden.vbs so the child owns a hidden console and
+    outlives this process. Returns True when the OS accepted the spawn."""
+    try:
+        subprocess.Popen(["wscript.exe", "//nologo", LAUNCHER] + args,
+                         stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL,
+                         stdin=subprocess.DEVNULL,
+                         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),
+                         close_fds=True)
+        log(f"{label}: launched via wscript")
+        return True
+    except Exception as exc:                      # noqa: BLE001 - best effort
+        log(f"warn: {label}: wscript launch failed: {exc}")
+        return False
 
 
 def start_daemon(daemon: Path) -> None:
     """Start the resident cleanup loop with no visible window.
 
-    Why not a scheduled task: `powershell -WindowStyle Hidden` creates the
-    console window before applying the style, so a task entry flashes a window
-    on every run (measured 2026-11-25: 1 visible window, ~5s, every hour).
-    `conhost.exe --headless` was measured at 0 visible windows, and a resident
-    loop leaves no Task Scheduler trace at all.
+    Three launchers were measured on a real machine:
+      * `powershell -WindowStyle Hidden`   -> 1 visible window, ~5s each run;
+      * `conhost --headless powershell`    -> dies instantly under a job-owned
+        parent (ZCode / installer), so the loop never starts;
+      * `wscript` + launch-hidden.vbs      -> 0 windows, survives the parent.
 
-    Idempotent: the daemon holds a lock file and exits immediately when another
-    instance is alive, so repeated installs do not stack loops.
+    Because the failure mode of the first two is silent, the launch is verified:
+    the daemon writes a lock file as its first action, so we poll for it and
+    fall back to `Start-Process` (also measured to survive) before reporting
+    failure. The daemon itself is idempotent via that lock.
     """
+    # Tests run inject into throwaway profile trees; starting a real resident
+    # loop there would sweep the live machine's processes. They set this.
+    if os.environ.get("ZOMBIE_NO_DAEMON") == "1":
+        log("daemon start skipped (ZOMBIE_NO_DAEMON=1)")
+        return
+
+    existing = _daemon_pid()
+    if existing:
+        log(f"cleanup daemon already running (pid {existing})")
+        return
+
+    # argv[0] is the EXECUTABLE (the VBS runs it and appends the rest), so this
+    # must start with powershell.exe - the daemon is a .ps1, not an exe.
+    if _launch_hidden(["powershell.exe", "-NoProfile", "-ExecutionPolicy",
+                       "Bypass", "-File", str(daemon),
+                       "-IntervalMinutes", "30"], "cleanup daemon"):
+        for _ in range(20):                        # up to ~10s
+            time.sleep(0.5)
+            if _daemon_pid():
+                log(f"cleanup daemon up (pid {_daemon_pid()})")
+                return
+        log("warn: daemon did not report in via its lock file; trying fallback")
+
+    # Fallback: a short-lived powershell that Start-Processes conhost. This
+    # survived the job-owned parent in testing even though a direct spawn did
+    # not.
     try:
-        subprocess.Popen(
-            ["conhost.exe", "--headless", "powershell.exe", "-NoProfile",
-             "-ExecutionPolicy", "Bypass", "-File", str(daemon)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),
-            close_fds=True,
-        )
-        log("resident cleanup daemon started (no window)")
+        quoted = str(daemon).replace("'", "''")
+        cmd = ("Start-Process -FilePath 'conhost.exe' -ArgumentList "
+               "'--headless','powershell.exe','-NoProfile','-ExecutionPolicy',"
+               "'Bypass','-File','%s','-IntervalMinutes','30' "
+               "-WindowStyle Hidden" % quoted)
+        subprocess.Popen(["powershell.exe", "-NoProfile", "-Command", cmd],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         stdin=subprocess.DEVNULL,
+                         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),
+                         close_fds=True)
+        for _ in range(20):
+            time.sleep(0.5)
+            if _daemon_pid():
+                log(f"cleanup daemon up via fallback (pid {_daemon_pid()})")
+                return
+        log("warn: cleanup daemon could not be verified - MCP cleanup will "
+            "only run at ZCode shutdown")
     except Exception as exc:                      # noqa: BLE001 - best effort
-        log(f"warn: could not start cleanup daemon: {exc}")
+        log(f"warn: fallback launcher failed: {exc}")
 
 
 def remove_legacy_scheduled_task() -> None:

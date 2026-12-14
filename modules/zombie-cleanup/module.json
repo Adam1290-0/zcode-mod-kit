@@ -1,8 +1,8 @@
 {
   "slug": "zombie-cleanup",
   "display_name": "僵尸进程清理",
-  "version": "1.5.1",
-  "description": "清理 ZCode 遗留的多余 MCP node 进程。①主触发=zcode.cjs shutdown hook（ZCode 关闭时立即清）；②长期运行兜底=常驻 daemon 每 30 分钟清理，经 conhost --headless 启动（实测 0 可见窗口）。彻底移除每小时计划任务——`powershell -WindowStyle Hidden` 实测会闪窗 5 秒，已弃用。孤儿判据：按 (类型, 所属 app-server) 分组，每组只保留最新 1 套，其余为被取代的重复集；旧版「祖先链有活 ZCode 就跳过」永远不命中（ZCode 多进程，每个 MCP 都有活祖先），已废弃。白名单只碰 wigolo/filesystem/memory/github/sequential/acct 六类。适配 3.14.x-4.2.0（shutdown 锚点九代：eNi/z7i/TYi/RYi/Ios/mgs/c0s/Rws/Q1s）。",
+  "version": "1.6.0",
+  "description": "清理 ZCode 遗留的多余 MCP node 进程。①主触发=zcode.cjs shutdown hook（ZCode 关闭时立即清）；②长期运行兜底=常驻 daemon 每 30 分钟清理。**启动方式改为 wscript + launch-hidden.vbs（WScript.Shell.Run 窗口样式 0）**：实测 `powershell -WindowStyle Hidden` 会先闪 5 秒控制台，`conhost --headless` 在被 job 对象托管的父进程下（ZCode/安装器）**立即退出、清理从未执行**（清理日志 3 周零 tag=zcode-exit）。VBS 方案实测 0 窗口且能存活，启动后轮询 lock 文件确认；失败回退 Start-Process 并如实记日志。daemon 自身把启动/每轮/退出写进 reports/daemon.log，lock 支持接管陈旧持有者。孤儿判据：按 (类型, 所属 app-server) 分组，每组只保留最新 1 套。白名单只碰 wigolo/filesystem/memory/github/sequential/acct 六类。适配 3.14.x-4.2.0（shutdown 锚点九代：eNi/z7i/TYi/RYi/Ios/mgs/c0s/Rws/Q1s）。",
   "order": 75,
   "targets": [
     "zcode-cjs"

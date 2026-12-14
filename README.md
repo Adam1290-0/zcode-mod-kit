@@ -231,7 +231,14 @@ Runtime files (wrapper.js, auth-token, route-overrides.json, zusage pump) live u
 - 🐛 **voice-input v1.2.1**：sidecar manager 的 `server.listen` 补 `error` 处理与端口重试——原先 `findFreePort` 探测与实际 listen 之间的抢占会触发未捕获的 `error` 事件，**直接带走整个 ZCode 主进程**；转写请求加 90 秒上限，避免 sidecar 假死时 `busy` 永久为真、发送守卫吞掉所有 Enter
 - 🐛 **usage-bar v0.9.1**：verify 增加 import 行 URI 校验。用户目录改名或迁移后，旧 `file://` 路径仍含 `inject-main.cjs`，只查标记会误判「已注入」，而加载器实际指向不存在的文件，状态条静默消失
 - 🐛 **modkit**：`module.json` 解析失败不再静默跳过（模块会无声消失），改为在菜单上方列出损坏的清单与原因
-- 🧪 **360 项测试全绿**（engine 55 + modules 196 + edge 70 + incident 39）；别名白名单补入 4.2.0 的 `nP/$c/Lj`，edit-resend 的测试 mock 更新为 4.2.0 形状
+- 🐛 **修 zombie-cleanup 清理链路实际没跑（v1.6.0）**：这是 11-25 就存在的旧缺陷，不是 4.2.0 引入的
+  - 现象：清理日志里 `tag=zcode-exit` **三周零条**，daemon 无 lock、无记录；模块「装了但什么都不做」
+  - 根因：`conhost.exe --headless powershell ...` 被 job 对象托管的父进程（ZCode / 安装器）spawn 时**立即退出**，清理脚本从未执行。实测五种启动形态：conhost 直 spawn / powershell 直 spawn / conhost 继承窗口 全部存活失败；`powershell Start-Process conhost` 与 `wscript` + VBS `Run(...,0)` 存活
+  - 修法：新增 `launch-hidden.vbs`（`WScript.Shell.Run cmd, 0, False`，纯 ASCII），退出钩子与 daemon 都改走它
+  - 启动后**轮询 lock 文件确认存活**（≤10s），失败回退 `Start-Process`，都不成才如实报错——不再"发出去就假定成功"
+  - daemon 把启动 / 每轮 / 退出写进 `reports/daemon.log`，lock 支持接管陈旧持有者；卸载时一并删除 VBS
+  - 旧 conhost payload 在重装时自动迁移为 wscript 形态，卸载仍回到 4.2.0 干净字节
+- 🧪 **393 项测试全绿**（engine 59 + modules 204 + edge 70 + incident 39 + 皮肤 21）；别名白名单补入 4.2.0 的 `nP/$c/Lj`，edit-resend 的测试 mock 更新为 4.2.0 形状
 - 🧪 **真机 4.2.0 端到端**：10 模块注入 / verify / 二次注入幂等 / 卸载 / 6 处写入目标字节级还原
 - 🧪 **真实启动握手**：干净 / 五模块全打 / 还原后三种状态各跑一次 `--prepare-storage` worker，均返回 `storagePrepared`，无 `is not defined`
 - 🧪 **renderer 注入实测**：`return Ni(...)...(Za())`，`Za` 定义在调用点之前（同作用域），卸载后 chunk 字节级还原

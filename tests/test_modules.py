@@ -513,6 +513,7 @@ def main():
         zargs = ["--zcode-cjs", str(cjs)]
         env = dict(os.environ)
         env["USERPROFILE"] = str(tmp / "zombie" / "home")
+        env["ZOMBIE_NO_DAEMON"] = "1"
 
         rc, out = run(zdir / "inject.py", zargs, env)
         check("zombie: inject exit 0", rc == 0, out[-300:])
@@ -528,6 +529,18 @@ def main():
             if zh.is_dir() else []
         check("zombie: daemon script deployed",
               "mcp-cleanup-daemon.ps1" in deployed, str(deployed))
+        check("zombie: hidden launcher deployed",
+              "launch-hidden.vbs" in deployed, str(deployed))
+        # The shutdown payload must go through wscript + the VBS: both earlier
+        # launchers were measured to never run the cleanup (conhost died under a
+        # job-owned parent; the hidden-window powershell flashed a window).
+        _z = cjs.read_bytes()
+        check("zombie: payload launches via wscript",
+              b'spawn("wscript"' in _z, _z[_z.find(b"zcode-zombie-cleanup"):][:160])
+        check("zombie: payload passes the VBS launcher path",
+              b"launch-hidden.vbs" in _z)
+        check("zombie: payload still carries the cleanup script path",
+              b"cleanup_mcp_zombies.ps1" in _z)
         # corrupt it: verify must report STALE (2), not "fine" (0) or "absent" (1)
         if "mcp-cleanup-daemon.ps1" in deployed:
             (zh / "mcp-cleanup-daemon.ps1").write_bytes(b"# stale")
@@ -567,6 +580,7 @@ def main():
         zargs2 = ["--zcode-cjs", str(cjs2)]
         env2 = dict(os.environ)
         env2["USERPROFILE"] = str(tmp / "zombie-legacy" / "home")
+        env2["ZOMBIE_NO_DAEMON"] = "1"
         rc, out = run(zdir / "inject.py", zargs2, env2)
         check("zombie-legacy: inject migrates legacy payload",
               rc == 0 and "migrat" in out.lower(), out[-300:])
@@ -594,6 +608,7 @@ def main():
         zargs3 = ["--zcode-cjs", str(cjs3)]
         env3 = dict(os.environ)
         env3["USERPROFILE"] = str(tmp / "zombie-315" / "home")
+        env3["ZOMBIE_NO_DAEMON"] = "1"
         rc, out = run(zdir / "inject.py", zargs3, env3)
         check("zombie-315: inject exit 0", rc == 0, out[-300:])
         check("zombie-315: marker present", b"zcode-zombie-cleanup" in cjs3.read_bytes())
@@ -618,6 +633,7 @@ def main():
         zargs4 = ["--zcode-cjs", str(cjs4)]
         env4 = dict(os.environ)
         env4["USERPROFILE"] = str(tmp / "zombie-legacy315" / "home")
+        env4["ZOMBIE_NO_DAEMON"] = "1"
         rc, out = run(zdir / "inject.py", zargs4, env4)
         check("zombie-legacy315: inject migrates legacy payload",
               rc == 0 and "migrat" in out.lower(), out[-300:])
@@ -639,6 +655,7 @@ def main():
         zargs5 = ["--zcode-cjs", str(cjs5)]
         env5 = dict(os.environ)
         env5["USERPROFILE"] = str(tmp / "zombie-316" / "home")
+        env5["ZOMBIE_NO_DAEMON"] = "1"
         rc, out = run(zdir / "inject.py", zargs5, env5)
         check("zombie-316: inject exit 0", rc == 0, out[-300:])
         check("zombie-316: marker present", b"zcode-zombie-cleanup" in cjs5.read_bytes())
@@ -667,6 +684,7 @@ def main():
         zargs6 = ["--zcode-cjs", str(cjs6)]
         env6 = dict(os.environ)
         env6["USERPROFILE"] = str(tmp / "zombie-legacy316" / "home")
+        env6["ZOMBIE_NO_DAEMON"] = "1"
         rc, out = run(zdir / "inject.py", zargs6, env6)
         check("zombie-legacy316: inject migrates legacy payload",
               rc == 0 and "migrat" in out.lower(), out[-300:])
@@ -692,6 +710,7 @@ def main():
         zargs7 = ["--zcode-cjs", str(cjs7)]
         env7 = dict(os.environ)
         env7["USERPROFILE"] = str(tmp / "zombie-3163" / "home")
+        env7["ZOMBIE_NO_DAEMON"] = "1"
         rc, out = run(zdir / "inject.py", zargs7, env7)
         check("zombie-3163: inject exit 0", rc == 0, out[-300:])
         check("zombie-3163: marker present", b"zcode-zombie-cleanup" in cjs7.read_bytes())
@@ -712,6 +731,7 @@ def main():
         zargs8 = ["--zcode-cjs", str(cjs8)]
         env8 = dict(os.environ)
         env8["USERPROFILE"] = str(tmp / "zombie-portable" / "home")
+        env8["ZOMBIE_NO_DAEMON"] = "1"
         env8["HOME"] = str(tmp / "zombie-portable" / "home")
         rc, out = run(zdir / "inject.py", zargs8, env8)
         check("zombie-portable: inject exit 0", rc == 0, out[-300:])
@@ -746,6 +766,7 @@ def main():
         zargs9 = ["--zcode-cjs", str(cjs9)]
         env9 = dict(os.environ)
         env9["USERPROFILE"] = str(tmp / "zombie-migrate" / "home")
+        env9["ZOMBIE_NO_DAEMON"] = "1"
         env9["HOME"] = str(tmp / "zombie-migrate" / "home")
         check("zombie-migrate: fixture really carries the old path",
               b"C:/Users/<user>/.zcode/scripts/cleanup_mcp_zombies.ps1" in cjs9.read_bytes())
@@ -774,9 +795,11 @@ def main():
         cjsA = make_tree(workA, cjs=ZOMBIE_3163)
         envA = dict(os.environ)
         envA["USERPROFILE"] = str(tmp / "zombie-crossA" / "home")
+        envA["ZOMBIE_NO_DAEMON"] = "1"
         envA["HOME"] = str(tmp / "zombie-crossA" / "home")
         envB = dict(os.environ)
         envB["USERPROFILE"] = str(tmp / "zombie-crossB" / "home")
+        envB["ZOMBIE_NO_DAEMON"] = "1"
         envB["HOME"] = str(tmp / "zombie-crossB" / "home")
         rc, out = run(zdir / "inject.py", ["--zcode-cjs", str(cjsA)], envA)
         check("zombie-crosshome: inject exit 0", rc == 0, out[-300:])
@@ -801,6 +824,7 @@ def main():
         zargsB = ["--zcode-cjs", str(cjsB)]
         envB2 = dict(os.environ)
         envB2["USERPROFILE"] = str(tmp / "zombie-3172" / "home")
+        envB2["ZOMBIE_NO_DAEMON"] = "1"
         envB2["HOME"] = str(tmp / "zombie-3172" / "home")
         rc, out = run(zdir / "inject.py", zargsB, envB2)
         check("zombie-3172: inject exit 0", rc == 0, out[-300:])
@@ -820,6 +844,7 @@ def main():
         cjsC = make_tree(workC, cjs=LEGACY_3172)
         envC = dict(os.environ)
         envC["USERPROFILE"] = str(tmp / "zombie-legacy3172" / "home")
+        envC["ZOMBIE_NO_DAEMON"] = "1"
         envC["HOME"] = str(tmp / "zombie-legacy3172" / "home")
         rc, out = run(zdir / "inject.py", ["--zcode-cjs", str(cjsC)], envC)
         check("zombie-legacy3172: inject migrates legacy payload",
@@ -1010,6 +1035,7 @@ def main():
         cjsD = make_tree(workD, cjs=ZOMBIE_3191)
         envD = dict(os.environ)
         envD["USERPROFILE"] = str(tmp / "zombie-3191" / "home")
+        envD["ZOMBIE_NO_DAEMON"] = "1"
         envD["HOME"] = str(tmp / "zombie-3191" / "home")
         rc, out = run(zdir / "inject.py", ["--zcode-cjs", str(cjsD)], envD)
         check("zombie-3191: inject exit 0", rc == 0, out[-300:])

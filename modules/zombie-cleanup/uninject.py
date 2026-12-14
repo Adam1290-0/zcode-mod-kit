@@ -25,6 +25,8 @@ ANCHORS = (ANCHOR_314, ANCHOR_315, ANCHOR_316, ANCHOR_3163, ANCHOR_3172,
 
 RUNTIME_DIR = Path(os.path.expanduser("~/.zcode/plugins/zombie-cleanup"))
 CLEANUP_SCRIPT_NAME = "cleanup_mcp_zombies.ps1"
+LAUNCHER_NAME = "launch-hidden.vbs"
+LAUNCHER = str((RUNTIME_DIR / LAUNCHER_NAME).as_posix())
 CLEANUP_SCRIPT = str((RUNTIME_DIR / CLEANUP_SCRIPT_NAME).as_posix())
 
 # Path-agnostic, launcher-agnostic shape of the injected payload. Matching the
@@ -37,24 +39,28 @@ CLEANUP_SCRIPT = str((RUNTIME_DIR / CLEANUP_SCRIPT_NAME).as_posix())
 PAYLOAD_RE = re.compile(
     rb"function\(\)\{try\{require\(\"child_process\"\)\.spawn\(\"\w+\","
     rb"\[[^\]]*\"-File\",\"[^\"]*cleanup_mcp_zombies\.ps1\"[^\]]*\],"
-    rb"\{detached:true,stdio:\"ignore\"\}\)\.unref\(\)\}catch\(e\)\{\}\}\(\)"
+    # [^}]* so launcher-specific spawn options (windowsHide, cwd, ...) do not
+    # stop an older payload from being recognised.
+    rb"\{detached:true,stdio:\"ignore\"[^}]*\}\)\.unref\(\)\}"
+    rb"catch\(e\)\{\}\}\(\)"
 )
 
 
 def _payload() -> bytes:
-    """Current payload: conhost --headless (0 visible windows).
+    """Current payload: wscript + launch-hidden.vbs (no window at all).
 
-    `powershell -WindowStyle Hidden` was measured to still show the console
-    window for ~5s before the style applied, so it was replaced.
+    `powershell -WindowStyle Hidden` flashed a console for ~5s, and
+    `conhost --headless powershell` never survived being spawned from a
+    job-owned parent, so neither ever ran the cleanup. The VBS launcher does.
     """
-    return (
-        b"function(){try{require(\"child_process\").spawn(\"conhost\","
-        b"[\"--headless\",\"powershell.exe\",\"-NoProfile\","
-        b"\"-ExecutionPolicy\",\"Bypass\","
-        b"\"-File\",\"" + CLEANUP_SCRIPT.encode() + b"\",\"-Tag\",\"zcode-exit\","
-        b"\"-Trigger\",\"exit\"],"
-        b"{detached:true,stdio:\"ignore\"}).unref()}catch(e){}}()"
-    )
+    args = ["//nologo", LAUNCHER, "powershell.exe", "-NoProfile",
+            "-ExecutionPolicy", "Bypass", "-File", CLEANUP_SCRIPT,
+            "-Tag", "zcode-exit", "-Trigger", "exit"]
+    arr = b",".join(b'"' + a.encode("utf-8") + b'"' for a in args)
+    return (b"function(){try{require(\"child_process\").spawn(\"wscript\",["
+            + arr +
+            b"],{detached:true,stdio:\"ignore\",windowsHide:true}).unref()}"
+            b"catch(e){}}()")
 
 
 POOLED = _payload()
@@ -181,7 +187,7 @@ def main() -> None:
     # its module. Best effort: a locked file must not fail the uninstall, but
     # it must be reported.
     for name in ("cleanup_mcp_zombies.ps1", "mcp-cleanup-daemon.ps1",
-                 "install-scheduled-task.ps1"):
+                 LAUNCHER_NAME, "install-scheduled-task.ps1"):
         f = RUNTIME_DIR / name
         if f.is_file():
             try:

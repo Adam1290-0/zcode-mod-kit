@@ -14,11 +14,12 @@ MARKER = b"zcode-zombie-cleanup"
 RUNTIME_DIR = Path(os.path.expanduser("~/.zcode/plugins/zombie-cleanup"))
 CLEANUP_SCRIPT_NAME = "cleanup_mcp_zombies.ps1"
 DAEMON_SCRIPT_NAME = "mcp-cleanup-daemon.ps1"
+LAUNCHER_NAME = "launch-hidden.vbs"
 # Every file inject.py copies into the runtime dir. The skip gate trusts this
 # verifier, so anything written but not checked here would stay at an old
 # version forever - the blind spot that already shipped a stale skin block and
 # a stale voice sidecar.
-DEPLOYED_ASSETS = (CLEANUP_SCRIPT_NAME, DAEMON_SCRIPT_NAME)
+DEPLOYED_ASSETS = (CLEANUP_SCRIPT_NAME, DAEMON_SCRIPT_NAME, LAUNCHER_NAME)
 CLEANUP_SCRIPT = str((RUNTIME_DIR / CLEANUP_SCRIPT_NAME).as_posix())
 # Pre-kit manual patch (scripts/patch_zcode_mcp_cleanup.py) injected the same
 # payload without the marker. Functionally identical -> count as injected.

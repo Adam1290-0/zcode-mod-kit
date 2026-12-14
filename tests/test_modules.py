@@ -498,15 +498,15 @@ def main():
         zh = Path(env["USERPROFILE"]) / ".zcode" / "plugins" / "zombie-cleanup"
         deployed = sorted(p.name for p in zh.iterdir() if p.is_file()) \
             if zh.is_dir() else []
-        check("zombie: scheduled-task installer deployed",
-              "install-scheduled-task.ps1" in deployed, str(deployed))
+        check("zombie: daemon script deployed",
+              "mcp-cleanup-daemon.ps1" in deployed, str(deployed))
         # corrupt it: verify must report STALE (2), not "fine" (0) or "absent" (1)
-        if "install-scheduled-task.ps1" in deployed:
-            (zh / "install-scheduled-task.ps1").write_bytes(b"# stale\n")
+        if "mcp-cleanup-daemon.ps1" in deployed:
+            (zh / "mcp-cleanup-daemon.ps1").write_bytes(b"# stale")
             rc, out = run(zdir / "verify.py", zargs, env)
-            check("zombie: stale task installer -> exit 2", rc == 2, out[-300:])
+            check("zombie: stale daemon script -> exit 2", rc == 2, out[-300:])
             check("zombie: stale report names the file",
-                  "install-scheduled-task.ps1" in out, out[-300:])
+                  "mcp-cleanup-daemon.ps1" in out, out[-300:])
             # restore and re-check
             run(zdir / "inject.py", zargs, env)
             rc, out = run(zdir / "verify.py", zargs, env)
@@ -996,13 +996,17 @@ def main():
         # ",setAssistantFeedback" together with it. The earlier regex stopped
         # at `})`, so uninject left a duplicate key behind and zcode.cjs could
         # never be restored byte-exactly (which is what an uninstall needs).
+        # Shaped like the CURRENT bundle (4.2.0): zod binding d, target nP,
+        # modelSelection $c, mode Lj, gate var p. The module derives these
+        # at run time, but the mock should exercise the newest whitelist
+        # entry rather than a retired one.
         ER_CJS = (
             b'"use strict";'
-            b'var m=require("x");'
-            b'var T=m.object({editUserQuery:m.object({target:$R,newText:m.string(),'
-            b'modelSelection:qc.optional(),mode:fj.optional()}),'
-            b'retryTurn:m.object({target:$R}),'
-            b'setAssistantFeedback:m.object({target:$R,feedback:m.string()})});'
+            b'var d=require("x");'
+            b'var T=d.object({editUserQuery:d.object({target:nP,newText:d.string(),'
+            b'modelSelection:$c.optional(),mode:Lj.optional()}),'
+            b'retryTurn:d.object({target:nP}),'
+            b'setAssistantFeedback:d.object({target:nP,feedback:d.string()})});'
             b'function q(t){'
             b'let p=t.type==="editUserQuery"?t.payload:void 0;'
             b'return p}\n'
@@ -1021,9 +1025,17 @@ def main():
         # (`return Di(...)},[Di,t])`).
         (rd / "styles-test.js").write_text(
             "(function(){\n"
+            # The chunk must also declare the draft-selection reader the module
+            # derives at run time (4.2.0+): a HOF of the CLn shape plus the memo
+            # that binds it. The reader name is no longer hardcoded, so the mock
+            # has to carry the real shape or the guard (correctly) refuses.
+            "function CLn(e){return()=>{let t=e.current,"
+            "n=kt.safeParse(t.mode);return{t}}}\n"
+            "var Cr={current:1};\n"
+            "var Za=(0,Q.useMemo)(()=>CLn(Cr),[Cr]);\n"
             "var o=si();f({...o?{modelSelection:o.modelSelection,mode:o.mode,"
             "planEnabled:o.planEnabled}:{}});\n"
-            "var h=useMemo(function(e){return Di(`retryTurn`,{target:e},t,n.revision,n.logEpoch)},[Di,t]);\n"
+            "var h=useMemo(function(e){return Ni(`retryTurn`,{target:e},t,n.revision,n.logEpoch)},[Ni,t]);\n"
             "})();\n"
             + "//" + "x" * 110_000 + "\n",
             encoding="utf-8")
@@ -1036,7 +1048,7 @@ def main():
         if rc == 0:
             widened = cjsE.read_bytes()
             check("editresend: retryTurn schema widened",
-                  b"retryTurn:m.object({target:$R,modelSelection:qc.optional()"
+                  b"retryTurn:d.object({target:nP,modelSelection:$c.optional()"
                   in widened, widened[300:520].decode("utf-8", "replace"))
             rc, out = run(module("edit-resend-model-fix") / "uninject.py",
                           ["--dir", str(workE), "--zcode-cjs", str(cjsE)], envE)

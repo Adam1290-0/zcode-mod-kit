@@ -27,23 +27,32 @@ RUNTIME_DIR = Path(os.path.expanduser("~/.zcode/plugins/zombie-cleanup"))
 CLEANUP_SCRIPT_NAME = "cleanup_mcp_zombies.ps1"
 CLEANUP_SCRIPT = str((RUNTIME_DIR / CLEANUP_SCRIPT_NAME).as_posix())
 
-# Path-agnostic shape of the injected payload. Matching the exact current
-# user's path is not enough: a payload injected under a different profile (or
-# the pre-portability hardcoded one) carries a different -File argument and
-# would stay behind forever, since uninstall is the only way to remove it.
+# Path-agnostic, launcher-agnostic shape of the injected payload. Matching the
+# exact current user's path is not enough: a payload injected under a different
+# profile (or the pre-portability hardcoded one) carries a different -File
+# argument and would stay behind forever, since uninstall is the only way to
+# remove it. The launcher also changed (powershell -WindowStyle Hidden flashed a
+# console window; conhost --headless does not), so both must be recognised or
+# an older install can never be uninstalled.
 PAYLOAD_RE = re.compile(
-    rb"function\(\)\{try\{require\(\"child_process\"\)\.spawn\(\"powershell\","
-    rb"\[\"-NoProfile\",\"-ExecutionPolicy\",\"Bypass\",\"-WindowStyle\",\"Hidden\","
-    rb"\"-File\",\"[^\"]*cleanup_mcp_zombies\.ps1\",\"-Tag\",\"zcode-exit\"\],"
+    rb"function\(\)\{try\{require\(\"child_process\"\)\.spawn\(\"\w+\","
+    rb"\[[^\]]*\"-File\",\"[^\"]*cleanup_mcp_zombies\.ps1\"[^\]]*\],"
     rb"\{detached:true,stdio:\"ignore\"\}\)\.unref\(\)\}catch\(e\)\{\}\}\(\)"
 )
 
 
 def _payload() -> bytes:
+    """Current payload: conhost --headless (0 visible windows).
+
+    `powershell -WindowStyle Hidden` was measured to still show the console
+    window for ~5s before the style applied, so it was replaced.
+    """
     return (
-        b"function(){try{require(\"child_process\").spawn(\"powershell\","
-        b"[\"-NoProfile\",\"-ExecutionPolicy\",\"Bypass\",\"-WindowStyle\",\"Hidden\","
-        b"\"-File\",\"" + CLEANUP_SCRIPT.encode() + b"\",\"-Tag\",\"zcode-exit\"],"
+        b"function(){try{require(\"child_process\").spawn(\"conhost\","
+        b"[\"--headless\",\"powershell.exe\",\"-NoProfile\","
+        b"\"-ExecutionPolicy\",\"Bypass\","
+        b"\"-File\",\"" + CLEANUP_SCRIPT.encode() + b"\",\"-Tag\",\"zcode-exit\","
+        b"\"-Trigger\",\"exit\"],"
         b"{detached:true,stdio:\"ignore\"}).unref()}catch(e){}}()"
     )
 
@@ -79,6 +88,34 @@ def _strip_payloads(data: bytes) -> tuple[bytes, int]:
                   lambda m: m.group(1) + b"(),", data)
 
     return data, removed
+
+
+def stop_daemon() -> None:
+    """Kill the resident cleanup loop via its lock file.
+
+    The daemon writes its own PID to %TEMP%\\zcode-mcp-daemon.lock, so no
+    process enumeration is needed. Best effort: a missing or stale lock is
+    normal and must not fail the uninstall.
+    """
+    import os
+    import tempfile
+    from pathlib import Path as _Path
+
+    lock = _Path(tempfile.gettempdir()) / "zcode-mcp-daemon.lock"
+    if not lock.is_file():
+        print(f"[{SLUG}] no resident daemon running")
+        return
+    try:
+        pid = int(lock.read_text(encoding="ascii", errors="replace").strip())
+        os.kill(pid, 9)
+        print(f"[{SLUG}] resident daemon stopped (pid {pid})")
+    except Exception as exc:                       # noqa: BLE001 - best effort
+        print(f"[{SLUG}] warn: could not stop daemon: {exc}")
+    finally:
+        try:
+            lock.unlink()
+        except OSError:
+            pass
 
 
 def main() -> None:
@@ -124,29 +161,27 @@ def main() -> None:
     tpath.write_bytes(new_data)
     print(f"[{SLUG}] restored: cleanup trigger removed from shutdown handler")
 
-    # Unregister the hourly safety-net task BEFORE deleting the script it
-    # points at. Otherwise the task keeps firing every hour at a path that no
-    # longer exists: a permanent silent failure that also re-creates nothing.
-    installer = RUNTIME_DIR / "install-scheduled-task.ps1"
-    if installer.is_file():
-        try:
-            import subprocess
-            proc = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                 "-File", str(installer), "-Unregister"],
-                capture_output=True, text=True, timeout=90,
-                encoding="utf-8", errors="replace")
-            print(f"[{SLUG}] hourly task unregistered"
-                  if proc.returncode == 0 else
-                  f"[{SLUG}] warn: task unregister returned {proc.returncode}")
-        except Exception as exc:                   # noqa: BLE001 - best effort
-            print(f"[{SLUG}] warn: could not unregister task: {exc}")
+    # Stop the resident daemon and remove the legacy hourly task BEFORE deleting
+    # the script they point at. A leftover timer would otherwise keep firing at
+    # a path that no longer exists.
+    try:
+        import subprocess
+        subprocess.run(
+            ["schtasks.exe", "/Delete", "/TN", "ZCode-MCP-Zombie-Cleanup", "/F"],
+            capture_output=True, text=True, timeout=60,
+            encoding="utf-8", errors="replace")
+        print(f"[{SLUG}] legacy hourly task removed (if present)")
+    except Exception as exc:                       # noqa: BLE001 - best effort
+        print(f"[{SLUG}] warn: could not remove legacy task: {exc}")
+
+    stop_daemon()
 
     # Remove the runtime files this module deployed. Leaving them behind means
-    # a "removed" install still has a scheduled task pointing at a script that
-    # outlived its module. Best effort: a locked file must not fail the
-    # uninstall, but it must be reported.
-    for name in ("cleanup_mcp_zombies.ps1", "install-scheduled-task.ps1"):
+    # a "removed" install still has a daemon pointing at a script that outlived
+    # its module. Best effort: a locked file must not fail the uninstall, but
+    # it must be reported.
+    for name in ("cleanup_mcp_zombies.ps1", "mcp-cleanup-daemon.ps1",
+                 "install-scheduled-task.ps1"):
         f = RUNTIME_DIR / name
         if f.is_file():
             try:

@@ -27,7 +27,10 @@ SLUG = "zombie-cleanup"
 # to find the script.
 RUNTIME_DIR = Path(os.path.expanduser("~/.zcode/plugins/zombie-cleanup"))
 CLEANUP_SCRIPT_NAME = "cleanup_mcp_zombies.ps1"
-TASK_INSTALLER_NAME = "install-scheduled-task.ps1"
+DAEMON_SCRIPT_NAME = "mcp-cleanup-daemon.ps1"
+# Task created by earlier module versions. Removed on sight: it flashed a
+# console window every hour and its orphan rule could never match.
+LEGACY_TASK_NAME = "ZCode-MCP-Zombie-Cleanup"
 CLEANUP_SCRIPT = str((RUNTIME_DIR / CLEANUP_SCRIPT_NAME).as_posix())
 
 # ZCode renames minified symbols between releases; the shutdown call shape is
@@ -43,17 +46,26 @@ ANCHOR_3172 = b"f(),n(Ios(_))"
 ANCHOR_3180 = b"d(),n(mgs(_))"
 ANCHOR_3182 = b"d(),n(c0s(_))"
 ANCHOR_3191 = b"p(),n(Rws(_))"
+ANCHOR_420 = b"p(),n(Q1s(_))"
 ANCHORS = (ANCHOR_314, ANCHOR_315, ANCHOR_316, ANCHOR_3163, ANCHOR_3172,
-           ANCHOR_3180, ANCHOR_3182, ANCHOR_3191)
+           ANCHOR_3180, ANCHOR_3182, ANCHOR_3191, ANCHOR_420)
 MARKER = b"zcode-zombie-cleanup"
 
 
 def _payload_for(script: str) -> bytes:
-    """The injected function(){}() snippet for a given script path."""
+    """The injected function(){}() snippet for a given script path.
+
+    Launched through `conhost.exe --headless`: `powershell -WindowStyle Hidden`
+    still creates the console window before applying the style, so the shutdown
+    path flashed a window too (measured 2026-11-25). `--headless` was measured
+    at 0 visible windows.
+    """
     return (
-        b"function(){try{require(\"child_process\").spawn(\"powershell\","
-        b"[\"-NoProfile\",\"-ExecutionPolicy\",\"Bypass\",\"-WindowStyle\",\"Hidden\","
-        b"\"-File\",\"" + script.encode() + b"\",\"-Tag\",\"zcode-exit\"],"
+        b"function(){try{require(\"child_process\").spawn(\"conhost\","
+        b"[\"--headless\",\"powershell.exe\",\"-NoProfile\","
+        b"\"-ExecutionPolicy\",\"Bypass\","
+        b"\"-File\",\"" + script.encode() + b"\",\"-Tag\",\"zcode-exit\","
+        b"\"-Trigger\",\"exit\"],"
         b"{detached:true,stdio:\"ignore\"}).unref()}catch(e){}}()"
     )
 
@@ -63,15 +75,15 @@ def _payload() -> bytes:
     return _payload_for(CLEANUP_SCRIPT)
 
 
-# Every pre-portability build embedded an absolute path into one specific
-# user profile, which is why the module was dead on every other machine. The
-# exact path is not needed to migrate: any payload whose -File argument ends in
-# cleanup_mcp_zombies.ps1 but is NOT the portable runtime path is a legacy one,
-# and is repointed in place.
+# Any previously injected payload - whatever launcher it used (plain
+# powershell with -WindowStyle Hidden, or the current conhost --headless) and
+# whatever script path it pointed at. Every match is rewritten to the current
+# payload, so old installs get both the portable path AND the non-flashing
+# launcher on the next run. A payload already current matches and is replaced
+# with identical bytes (no-op), so running twice is safe.
 LEGACY_PAYLOAD_RE = re.compile(
-    rb"function\(\)\{try\{require\(\"child_process\"\)\.spawn\(\"powershell\","
-    rb"\[\"-NoProfile\",\"-ExecutionPolicy\",\"Bypass\",\"-WindowStyle\",\"Hidden\","
-    rb"\"-File\",\"[^\"]*cleanup_mcp_zombies\.ps1\",\"-Tag\",\"zcode-exit\"\],"
+    rb"function\(\)\{try\{require\(\"child_process\"\)\.spawn\(\"(\w+)\","
+    rb"\[[^\]]*\"-File\",\"[^\"]*cleanup_mcp_zombies\.ps1\"[^\]]*\],"
     rb"\{detached:true,stdio:\"ignore\"\}\)\.unref\(\)\}catch\(e\)\{\}\}\(\)"
 )
 
@@ -159,38 +171,59 @@ def deploy_script() -> Path:
     # missing asset would make verify fail forever and (worse) make uninstall
     # read the module as "not injected" and skip the cjs cleanup. A missing
     # asset is a broken checkout, not a reason to degrade silently.
-    installer_src = (Path(__file__).resolve().parent / "assets"
-                     / TASK_INSTALLER_NAME)
-    if not installer_src.is_file():
-        fail(f"scheduled-task installer asset missing: {installer_src}")
-    installer_dst = RUNTIME_DIR / TASK_INSTALLER_NAME
-    shutil.copy2(installer_src, installer_dst)
-    register_scheduled_task(installer_dst)
+    daemon_src = (Path(__file__).resolve().parent / "assets"
+                  / DAEMON_SCRIPT_NAME)
+    if not daemon_src.is_file():
+        fail(f"daemon script asset missing: {daemon_src}")
+    daemon_dst = RUNTIME_DIR / DAEMON_SCRIPT_NAME
+    shutil.copy2(daemon_src, daemon_dst)
+    start_daemon(daemon_dst)
     return dst
 
 
-def register_scheduled_task(installer: Path) -> None:
-    """Register the hourly safety-net task.
+def start_daemon(daemon: Path) -> None:
+    """Start the resident cleanup loop with no visible window.
 
-    The shutdown hook only fires on a clean ZCode exit; a crash or a hard kill
-    leaves orphans behind with nothing to collect them. This task bounds that
-    to one hour. Failure is logged, never fatal - a missing task must not stop
-    the primary injection from working.
+    Why not a scheduled task: `powershell -WindowStyle Hidden` creates the
+    console window before applying the style, so a task entry flashes a window
+    on every run (measured 2026-11-25: 1 visible window, ~5s, every hour).
+    `conhost.exe --headless` was measured at 0 visible windows, and a resident
+    loop leaves no Task Scheduler trace at all.
+
+    Idempotent: the daemon holds a lock file and exits immediately when another
+    instance is alive, so repeated installs do not stack loops.
+    """
+    try:
+        subprocess.Popen(
+            ["conhost.exe", "--headless", "powershell.exe", "-NoProfile",
+             "-ExecutionPolicy", "Bypass", "-File", str(daemon)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),
+            close_fds=True,
+        )
+        log("resident cleanup daemon started (no window)")
+    except Exception as exc:                      # noqa: BLE001 - best effort
+        log(f"warn: could not start cleanup daemon: {exc}")
+
+
+def remove_legacy_scheduled_task() -> None:
+    """Delete the hourly scheduled task this module used to create.
+
+    That task flashed a console window on every run and its orphan rule could
+    never match, so it is removed on sight. Failure is logged, never fatal.
     """
     try:
         proc = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-             "-File", str(installer)],
-            capture_output=True, text=True, timeout=120,
+            ["schtasks.exe", "/Delete", "/TN", LEGACY_TASK_NAME, "/F"],
+            capture_output=True, text=True, timeout=60,
             encoding="utf-8", errors="replace",
         )
         if proc.returncode == 0:
-            log("hourly safety-net task registered")
-        else:
-            log(f"warn: scheduled task registration returned "
-                f"{proc.returncode}: {(proc.stdout + proc.stderr)[-200:]}")
-    except Exception as exc:                      # noqa: BLE001 - best effort
-        log(f"warn: could not register scheduled task: {exc}")
+            log(f"removed legacy scheduled task {LEGACY_TASK_NAME}")
+    except Exception:                             # noqa: BLE001 - best effort
+        pass
 
 
 def main() -> None:
@@ -205,6 +238,7 @@ def main() -> None:
     if not tpath.is_file():
         fail(f"target file not found: {tpath}")
     log(f"target: {tpath}")
+    remove_legacy_scheduled_task()
     deploy_script()
     data = tpath.read_bytes()
 

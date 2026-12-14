@@ -398,7 +398,15 @@
     var lookCss = [];
     if (c.uiFontSize > 0) lookCss.push(".theme-zai-dark{--ui-font-size:" + c.uiFontSize + "px}");
     if (c.scrollbarWidth > 0) {
+      // ZCode 3.17+ ships *{scrollbar-color:var(--color-border) transparent}
+      // and 4.2.0 narrowed it to scrollbar-width:thin. A non-auto
+      // scrollbar-color/scrollbar-width makes Chromium fall back to the
+      // standard scrollbar and IGNORE ::-webkit-scrollbar entirely, which
+      // silently killed the pixel-width override. Reset both standard props
+      // (unlayered, plain specificity - inline Radix hiders and the more
+      // specific xterm/pptx rules still win) so webkit sizing applies again.
       lookCss.push(
+        "*{scrollbar-width:auto;scrollbar-color:auto}" +
         "::-webkit-scrollbar{width:" + c.scrollbarWidth + "px !important;height:" + c.scrollbarWidth + "px !important}" +
         "::-webkit-scrollbar-thumb{border-radius:9999px !important;background:var(--color-border) !important}" +
         "::-webkit-scrollbar-track{background:transparent !important}"
@@ -1761,7 +1769,7 @@
     var scrollCursorRow = el("div", "display:flex;gap:8px;margin-bottom:8px");
     var cellScroll = el("div", "flex:1;min-width:0");
     cellScroll.appendChild(el("div", "color:#999;font-size:10px;margin-bottom:2px", "滚动条宽(0=默认)"));
-    cellScroll.appendChild(miniNumG(c.scrollbarWidth, function (v) { c.scrollbarWidth = v; refreshAll(c); }, 1, 0, 20, "px", "滚动条宽度，0=用 ZCode 默认 14px"));
+    cellScroll.appendChild(miniNumG(c.scrollbarWidth, function (v) { c.scrollbarWidth = v; refreshAll(c); }, 1, 0, 20, "px", "滚动条宽度，0=用 ZCode 默认"));
     scrollCursorRow.appendChild(cellScroll);
     var cellCursor = el("div", "flex:1;min-width:0");
     cellCursor.appendChild(el("div", "color:#999;font-size:10px;margin-bottom:2px", "光标闪烁"));

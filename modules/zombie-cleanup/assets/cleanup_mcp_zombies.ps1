@@ -1,98 +1,137 @@
-# Cleanup orphaned MCP node processes left behind by closed ZCode sessions.
+# Cleanup surplus/leaked MCP node processes spawned by ZCode.
 #
-# ZCode starts one full set of MCP servers (wigolo/filesystem/memory/github/
-# sequential-thinking) per session window, usually wrapped in a cmd.exe shim.
-# When a window closes or ZCode restarts, the app-server exits but its MCP
-# child processes survive - and the cmd.exe shim stays alive too, so a plain
-# "parent is dead" test never matches them.
+# Why the old rule never fired
+# ---------------------------
+# The previous version walked the parent chain and skipped any process that had
+# a live ZCode.exe ancestor. ZCode is multi-process, so EVERY MCP process always
+# has one - the rule could never match, and the log shows orphans=0 on every
+# single run since it was written.
 #
-# The reliable test is the ANCESTOR CHAIN: walk up from the node process; if no
-# live ZCode.exe appears anywhere above it, the process belongs to a session
-# that no longer exists and is safe to kill.
+# The real leak
+# -------------
+# MCP servers are per-session children of one app-server. When a session is
+# resumed/rebuilt, ZCode spawns a fresh set (filesystem/memory/github/sequential
+# plus wigolo) but the previous set stays alive under the same parent. Measured
+# on 2026-11-25: 15 MCP node processes, i.e. three full duplicate sets, all
+# hanging off the same app-server.
 #
-# Dry-run mode only lists what would be killed.
+# Detection therefore compares SIBLINGS: group MCP processes by (kind, owning
+# app-server) and keep only the newest N per group. Everything older in the same
+# group is a leftover from a superseded session.
+#
+# Triggers
+# --------
+#   -Trigger exit      ZCode is quitting: the whole tree is going away, so only
+#                      reap processes whose app-server is already gone.
+#   -Trigger running   ZCode keeps running: prune superseded duplicate sets.
+#
+# Window behaviour
+# ----------------
+# This script must never be launched with `powershell -WindowStyle Hidden` -
+# that switch is applied after the console window is created, so it flashes.
+# Launch it through `conhost.exe --headless` (verified 0 visible windows) or
+# straight from the Node shutdown hook.
 
 param(
     [switch]$DryRun,
-    [string]$Tag = 'manual'
+    [string]$Tag = 'manual',
+    [ValidateSet('exit', 'running', 'manual')]
+    [string]$Trigger = 'manual',
+    [int]$KeepPerKind = 1
 )
 
 function Log-Line {
-    param([int]$Orphans, [int]$Killed, [bool]$Dry, $Candidates, [string]$Who)
+    param([int]$Orphans, [int]$Killed, [bool]$Dry, $Candidates, [string]$Who, [string]$Mode)
     $mode = if ($Dry) { "dryrun" } else { "clean" }
     $pids = "none"
     if ($Candidates) {
         $pids = ($Candidates | ForEach-Object { $_.ProcessId }) -join ","
     }
-    $line = "{0} | mode={1} orphans={2} killed={3} pids={4} tag={5}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $mode, $Orphans, $Killed, $pids, $Who
+    $line = "{0} | mode={1} trigger={2} orphans={3} killed={4} pids={5} tag={6}" -f `
+        (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $mode, $Mode, $Orphans, $Killed, $pids, $Who
     $reportsDir = Join-Path $PSScriptRoot "reports"
     if (-not (Test-Path $reportsDir)) { New-Item -ItemType Directory -Path $reportsDir | Out-Null }
     $logFile = Join-Path $reportsDir "mcp-cleanup.log"
     Add-Content -Path $logFile -Value $line -Encoding Ascii
 }
 
-# Walk up the parent chain (bounded) looking for a live ZCode.exe.
-# Returns $true when the process still belongs to a running ZCode tree.
-function Test-OwnedByZCode {
-    param([int]$ProcessId)
-
-    $cur = $ProcessId
-    $seen = @{}
-    for ($i = 0; $i -lt 8; $i++) {
-        $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$cur"
-        if (-not $proc) { return $false }          # chain broke -> orphan
-        if ($seen.ContainsKey($cur)) { return $false }
-        $seen[$cur] = $true
-        if ($proc.Name -eq 'ZCode.exe') { return $true }
-
-        $parentId = [int]$proc.ParentProcessId
-        if ($parentId -le 0) { return $false }     # reached the root -> orphan
-        $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$parentId"
-        if (-not $parent) { return $false }
-
-        # Guard against PID reuse: a recycled parent PID would otherwise look
-        # like a live ancestor. The parent must have been created no later than
-        # the child it supposedly spawned.
-        if ($parent.CreationDate -and $proc.CreationDate -and
-            $parent.CreationDate -gt $proc.CreationDate) {
-            return $false     # parent is younger than child -> not a real parent
-        }
-        $cur = $parentId
-    }
-    return $false
-}
-
 $ErrorActionPreference = 'SilentlyContinue'
 $killed = 0
 $candidates = @()
 
-# Only touch node processes that ZCode itself spawns (MCP servers + account
-# bridge). Orphaned node from other apps is not our business and an unattended
-# schedule must stay surgical.
-$patterns = @('wigolo-patched', 'server-filesystem', 'server-memory', 'server-github', 'server-sequential-thinking', 'acct.cjs')
+# Only ZCode's own MCP servers - a stray node process from another app is not
+# ours to kill.
+$kinds = [ordered]@{
+    'wigolo-patched'             = 'wigolo'
+    'server-filesystem'          = 'fs'
+    'server-memory'              = 'mem'
+    'server-github'              = 'github'
+    'server-sequential-thinking' = 'seq'
+    'acct.cjs'                   = 'acct'
+}
 
-foreach ($proc in (Get-CimInstance Win32_Process -Filter "Name='node.exe'")) {
+$all = @{}
+foreach ($p in (Get-CimInstance Win32_Process)) { $all[[int]$p.ProcessId] = $p }
+
+function Get-Kind {
+    param($CommandLine)
+    foreach ($pat in $kinds.Keys) {
+        if ($CommandLine -match [regex]::Escape($pat)) { return $kinds[$pat] }
+    }
+    return $null
+}
+
+# Walk up to the nearest app-server so processes from different ZCode instances
+# are grouped separately (different instances are not duplicates of each other).
+function Get-OwnerId {
+    param([int]$ProcessId, $Table)
+    $cur = $ProcessId
+    for ($i = 0; $i -lt 8; $i++) {
+        $n = $Table[$cur]
+        if (-not $n) { return 0 }
+        if ($n.CommandLine -and $n.CommandLine -match 'app-server') { return [int]$cur }
+        $nx = [int]$n.ParentProcessId
+        if ($nx -le 0) { return 0 }
+        $cur = $nx
+    }
+    return 0
+}
+
+# Collect ZCode MCP processes with kind + owner + start time.
+$mcp = @()
+foreach ($proc in $all.Values) {
+    if ($proc.Name -ne 'node.exe') { continue }
     $cmd = $proc.CommandLine
     if (-not $cmd) { continue }
-
-    # Match the command line against the whitelist. `$proc` is the live process
-    # object here - the previous version piped $patterns and tested
-    # $_.CommandLine on a STRING, which is always $null, so nothing ever
-    # matched and the module silently cleaned nothing.
-    $isMcp = $false
-    foreach ($pat in $patterns) {
-        if ($cmd -match [regex]::Escape($pat)) { $isMcp = $true; break }
+    $kind = Get-Kind -CommandLine $cmd
+    if (-not $kind) { continue }
+    $mcp += [pscustomobject]@{
+        ProcessId  = [int]$proc.ProcessId
+        Kind       = $kind
+        Owner      = (Get-OwnerId -ProcessId ([int]$proc.ProcessId) -Table $all)
+        Started    = $proc.CreationDate
+        CommandLine = $cmd
+        HasParent  = [bool]$all[[int]$proc.ParentProcessId]
     }
-    if (-not $isMcp) { continue }
+}
 
-    if (-not (Test-OwnedByZCode -ProcessId ([int]$proc.ProcessId))) {
-        $candidates += $proc
+if ($Trigger -eq 'exit') {
+    # ZCode is going down. Anything whose app-server already vanished is a
+    # leftover; anything still attached will be killed by ZCode itself.
+    $candidates = @($mcp | Where-Object { $_.Owner -eq 0 })
+} else {
+    # ZCode still running: within each (kind, owner) group keep the newest
+    # KeepPerKind instances and mark the rest as superseded duplicates.
+    $candidates = @()
+    foreach ($grp in ($mcp | Group-Object -Property Kind, Owner)) {
+        $ordered = $grp.Group | Sort-Object Started -Descending
+        $candidates += @($ordered | Select-Object -Skip $KeepPerKind)
     }
 }
 
 if ($candidates.Count -eq 0) {
-    Write-Host "No orphan MCP processes found."
-    Log-Line 0 0 $DryRun $candidates $Tag
+    Write-Host ("No surplus MCP processes found (trigger={0}, scanned={1})." -f $Trigger, $mcp.Count)
+    Log-Line 0 0 $DryRun $null $Tag $Trigger
     exit 0
 }
 
@@ -100,17 +139,18 @@ foreach ($p in $candidates) {
     $cmd = $p.CommandLine
     if ($cmd.Length -gt 100) { $cmd = $cmd.Substring(0, 100) + "..." }
     if ($DryRun) {
-        Write-Host ("[DRY-RUN] orphan node PID {0} (no live ZCode in ancestry): {1}" -f $p.ProcessId, $cmd)
+        Write-Host ("[DRY-RUN] surplus {0} PID {1} owner={2} started={3}: {4}" -f `
+            $p.Kind, $p.ProcessId, $p.Owner, $p.Started, $cmd)
     } else {
-        Write-Host ("Killing orphan node PID {0} (no live ZCode in ancestry)" -f $p.ProcessId)
+        Write-Host ("Killing surplus {0} PID {1} (owner={2})" -f $p.Kind, $p.ProcessId, $p.Owner)
         Stop-Process -Id $p.ProcessId -Force
         $killed++
     }
 }
 
 if (-not $DryRun) {
-    Write-Host ("Done. Killed {0} orphan MCP process(es)." -f $killed)
+    Write-Host ("Done. Killed {0} surplus MCP process(es)." -f $killed)
 } else {
-    Write-Host ("Dry-run: {0} orphan process(es) would be killed." -f $candidates.Count)
+    Write-Host ("Dry-run: {0} process(es) would be killed." -f $candidates.Count)
 }
-Log-Line $candidates.Count $killed $DryRun $candidates $Tag
+Log-Line $candidates.Count $killed $DryRun $candidates $Tag $Trigger

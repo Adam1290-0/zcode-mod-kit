@@ -5,6 +5,7 @@ Exit 0 means the marker is present (injected). Any other state exits non-zero.
 """
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -12,19 +13,20 @@ SLUG = "zombie-cleanup"
 MARKER = b"zcode-zombie-cleanup"
 RUNTIME_DIR = Path(os.path.expanduser("~/.zcode/plugins/zombie-cleanup"))
 CLEANUP_SCRIPT_NAME = "cleanup_mcp_zombies.ps1"
-TASK_INSTALLER_NAME = "install-scheduled-task.ps1"
+DAEMON_SCRIPT_NAME = "mcp-cleanup-daemon.ps1"
 # Every file inject.py copies into the runtime dir. The skip gate trusts this
 # verifier, so anything written but not checked here would stay at an old
 # version forever - the blind spot that already shipped a stale skin block and
 # a stale voice sidecar.
-DEPLOYED_ASSETS = (CLEANUP_SCRIPT_NAME, TASK_INSTALLER_NAME)
+DEPLOYED_ASSETS = (CLEANUP_SCRIPT_NAME, DAEMON_SCRIPT_NAME)
 CLEANUP_SCRIPT = str((RUNTIME_DIR / CLEANUP_SCRIPT_NAME).as_posix())
 # Pre-kit manual patch (scripts/patch_zcode_mcp_cleanup.py) injected the same
 # payload without the marker. Functionally identical -> count as injected.
-LEGACY_CORE = (
-    b'require("child_process").spawn("powershell",'
-    b'["-NoProfile","-ExecutionPolicy","Bypass","-WindowStyle","Hidden",'
-    b'"-File","' + CLEANUP_SCRIPT.encode() + b'"'
+# Launcher-agnostic: older installs used `powershell -WindowStyle Hidden`, the
+# current one uses `conhost --headless`.
+LEGACY_CORE_RE = re.compile(
+    rb'require\("child_process"\)\.spawn\("\w+",'
+    rb'\[[^\]]*"-File","' + re.escape(CLEANUP_SCRIPT.encode()) + rb'"'
 )
 
 
@@ -42,7 +44,7 @@ def main() -> None:
         print(f"[{SLUG}] FAIL: target file not found: {tpath}")
         sys.exit(1)
     data = tpath.read_bytes()
-    if MARKER not in data and LEGACY_CORE not in data:
+    if MARKER not in data and not LEGACY_CORE_RE.search(data):
         print(f"[{SLUG}] FAIL: cleanup trigger not found")
         sys.exit(1)
     # The injected powershell call resolves at runtime from RUNTIME_DIR, so an

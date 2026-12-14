@@ -103,6 +103,15 @@ SEL_SPREAD_3191 = (b"...((_r)=>_r?{modelSelection:_r.modelSelection,"
 BI_NEW_3191 = (b"return Di(`retryTurn`,{target:e," + SEL_SPREAD_3191 +
                b"},t,n.revision,n.logEpoch)}/*[zcode-editresend-ui]*/,[Di,t])")
 
+# 4.2.0: dispatcher Di -> Ni, draft reader ei -> Za(). Za is defined earlier in
+# the same component scope (Za = useMemo(() => CLn(Cr), [Cr])) and CLn returns
+# () => {mode, planEnabled, modelSelection} off the draft ref.
+BI_OLD_420 = b"return Ni(`retryTurn`,{target:e},t,n.revision,n.logEpoch)},[Ni,t])"
+SEL_SPREAD_420 = (b"...((_r)=>_r?{modelSelection:_r.modelSelection,"
+                  b"mode:_r.mode,planEnabled:_r.planEnabled}:{})(Za())")
+BI_NEW_420 = (b"return Ni(`retryTurn`,{target:e," + SEL_SPREAD_420 +
+              b"},t,n.revision,n.logEpoch)}/*[zcode-editresend-ui]*/,[Ni,t])")
+
 
 def log(msg: str) -> None:
     print(f"[{SLUG}] {msg}")
@@ -159,11 +168,13 @@ def assert_schema_aliases(aliases: tuple) -> None:
         (b"PR", b"Wc", b"H4"),   # 3.18.0
         (b"DR", b"Wc", b"J4"),   # 3.18.2
         (b"$R", b"qc", b"fj"),   # 3.19.1
+        (b"nP", b"$c", b"Lj"),   # 4.2.0
     }
     if (tgt, live_ms, live_mode) not in known:
         fail(f"cjs: schema aliases drifted - live target={tgt.decode()} "
              f"modelSelection={live_ms.decode()} mode={live_mode.decode()}; "
-             f"known PR/Wc/H4 (3.18.0), DR/Wc/J4 (3.18.2), $R/qc/fj (3.19.1). "
+             f"known PR/Wc/H4 (3.18.0), DR/Wc/J4 (3.18.2), $R/qc/fj (3.19.1), "
+             f"nP/$c/Lj (4.2.0). "
              f"Update RT_NEW* and `known` before injecting.", 2)
     log(f"cjs: schema aliases ok (target={tgt.decode()}, "
         f"modelSelection={live_ms.decode()}, mode={live_mode.decode()})")
@@ -237,14 +248,48 @@ def renderer_candidates(root: Path):
     assets = root / "out" / "renderer" / "assets"
     if not assets.is_dir():
         fail(f"renderer assets dir not found: {assets}")
-    keys = [BI_OLD, BI_OLD_3182, BI_OLD_3191, BI_NEW, BI_NEW_3182,
-            BI_NEW_3191, NEE_UPSTREAM, b"zcode-editresend-ui"]
+    keys = [BI_OLD, BI_OLD_3182, BI_OLD_3191, BI_OLD_420, BI_NEW,
+            BI_NEW_3182, BI_NEW_3191, BI_NEW_420, NEE_UPSTREAM,
+            b"zcode-editresend-ui"]
     for js in sorted(assets.glob("*.js")):
         if js.stat().st_size < 100_000:
             continue
         data = js.read_bytes()
         if any(k in data for k in keys):
             yield js, data
+
+
+# The retry callback, whatever the dispatcher is called:
+#   return <D>(`retryTurn`,{target:e},t,n.revision,n.logEpoch)},[<D>,t])
+RETRY_CALLBACK_RE = re.compile(
+    rb"return ([\w$]+)\(`retryTurn`,{target:e},t,n\.revision,n\.logEpoch\)\},"
+    rb"\[\1,t\]\)")
+
+# The "live draft selection" reader: a memo wrapping a HOF of the shape
+#   function NAME(e){return()=>{let t=e.current,n=<zod>.safeParse(t.mode);
+#                               return{...mode, planEnabled, modelSelection}}}
+# Its minified names change every release (si / ii / ei / Za), so both the HOF
+# and its memo binding are discovered from the file instead of hardcoded.
+DRAFT_HOF_RE = re.compile(
+    rb"function ([\w$]+)\(e\)\{return\(\)=>\{let t=e\.current,"
+    rb"n=[\w$]+\.safeParse\(t\.mode\);")
+DRAFT_MEMO_RE = re.compile(
+    rb"([\w$]+)=\(0,Q\.useMemo\)\(\(\)=>([\w$]+)\(([\w$]+)\),\[\3\]\)")
+
+
+def find_draft_reader(data: bytes, before: int):
+    """Return the name of the memoised draft-selection reader that is in scope
+    before `before`, or None. Prefers a memo bound to a HOF that actually
+    shapes {mode,planEnabled,modelSelection}."""
+    hofs = {m.group(1) for m in DRAFT_HOF_RE.finditer(data)}
+    if not hofs:
+        return None
+    best = None
+    for m in DRAFT_MEMO_RE.finditer(data):
+        name, fn, _ref = m.group(1), m.group(2), m.group(3)
+        if fn in hofs and m.start() < before:
+            best = name          # keep the last one before the callback
+    return best
 
 
 def patch_renderer(root: Path) -> None:
@@ -262,20 +307,30 @@ def patch_renderer(root: Path) -> None:
              "before trusting v7", 2)
     log("renderer: edit side already fixed upstream, no patch needed")
 
-    if BI_NEW in data or BI_NEW_3182 in data or BI_NEW_3191 in data:
+    if (BI_NEW in data or BI_NEW_3182 in data or BI_NEW_3191 in data
+            or BI_NEW_420 in data):
         log("renderer: retry already carries selection, skip")
         return
-    for old, new, note in ((BI_OLD, BI_NEW, "si"),
-                           (BI_OLD_3182, BI_NEW_3182, "ii()"),
-                           (BI_OLD_3191, BI_NEW_3191, "ei()")):
-        n = data.count(old)
-        if n == 1:
-            data = data.replace(old, new, 1)
-            log(f"renderer: retry callback now carries live draft selection ({note})")
-            break
-    else:
+
+    m = RETRY_CALLBACK_RE.search(data)
+    if not m:
         fail("renderer retry anchor matched 0 or >1 times (expected 1) "
              "(version drift?)", 2)
+    dispatcher = m.group(1)
+    reader = find_draft_reader(data, m.start())
+    if not reader:
+        fail("renderer: could not locate the live draft-selection reader in "
+             "scope before the retry callback (version drift?)", 2)
+    log(f"renderer: dispatcher={dispatcher.decode()} "
+        f"draft reader={reader.decode()}()")
+
+    spread = (b"...((_r)=>_r?{modelSelection:_r.modelSelection,"
+              b"mode:_r.mode,planEnabled:_r.planEnabled}:{})(" + reader + b"())")
+    new = (b"return " + dispatcher + b"(`retryTurn`,{target:e," + spread +
+           b"},t,n.revision,n.logEpoch)}/*[zcode-editresend-ui]*/,["
+           + dispatcher + b",t])")
+    data = data.replace(m.group(0), new, 1)
+    log("renderer: retry callback now carries live draft selection")
 
     node_check(data, "renderer")
     rpath.write_bytes(data)

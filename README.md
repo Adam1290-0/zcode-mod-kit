@@ -4,7 +4,7 @@
 
 [English](#english) · [中文](#中文)
 
-![Version](https://img.shields.io/badge/version-2.0.0-blue) ![License](https://img.shields.io/badge/license-MIT-green)
+![Version](https://img.shields.io/badge/version-2.1.0-blue) ![License](https://img.shields.io/badge/license-MIT-green)
 
 给 [ZCode](https://zcode.z.ai) 桌面端的**十模块补丁整合包**：一个赛博朋克菜单统一管理全部补丁模块，上下键选模块、左右键切换注入/不注入，一次解包、一次重打包全部搞定。ZCode 升级后双击 `reinstall.bat` 一键重打上次选择。
 
@@ -145,7 +145,7 @@ Runtime files (wrapper.js, auth-token, route-overrides.json, zusage pump) live u
 
 | 模块 | 已验证 ZCode 版本 |
 |---|---|
-| 全部 10 模块 | 3.12.2 / 3.12.3 / 3.14.1 / 3.14.3 / 3.14.4 / 3.15.3 / 3.16.2 / 3.16.3 / 3.17.2 / 3.18.0 / 3.18.2 / 3.19.1（3.11.2 及更早见各模块历史 README） |
+| 全部 10 模块 | 3.12.2 / 3.12.3 / 3.14.1 / 3.14.3 / 3.14.4 / 3.15.3 / 3.16.2 / 3.16.3 / 3.17.2 / 3.18.0 / 3.18.2 / 3.19.1 / 4.2.0（3.11.2 及更早见各模块历史 README） |
 | voice-input | 3.18.0+（takes over the mic button 3.18 introduced） |
 
 > ⚠️ This is a **community third-party patch suite**. It modifies ZCode's `app.asar` and `zcode.cjs`, is **not affiliated with ZCode**, and every module can break on a ZCode update. Read [DISCLAIMER.md](DISCLAIMER.md) before use. ZCode is closed-source and updates frequently — if your version is not listed, do not patch; open an issue with your version number.
@@ -202,12 +202,35 @@ Runtime files (wrapper.js, auth-token, route-overrides.json, zusage pump) live u
 
 | 模块 | 已验证 ZCode 版本 |
 |---|---|
-| 全部 10 模块 | 3.12.2 / 3.12.3 / 3.14.1 / 3.14.3 / 3.14.4 / 3.15.3 / 3.16.2 / 3.16.3 / 3.17.2 / 3.18.0 / 3.18.2 / 3.19.1 |
+| 全部 10 模块 | 3.12.2 / 3.12.3 / 3.14.1 / 3.14.3 / 3.14.4 / 3.15.3 / 3.16.2 / 3.16.3 / 3.17.2 / 3.18.0 / 3.18.2 / 3.19.1 / 4.2.0 |
 | voice-input（新增） | 3.18.0+（接管官方 3.18 才有的麦克风按钮） |
 
 > ⚠️ 本包是**社区第三方补丁**，修改 ZCode 的 `app.asar` 与 `zcode.cjs`，**与 ZCode 官方无关**，且每个模块都可能随 ZCode 更新失效。使用前请阅读 [DISCLAIMER.md](DISCLAIMER.md)。ZCode 是闭源应用且更新频繁——你的版本不在表内请勿打补丁，可提 Issue 告知版本号。
 
 ### 更新日志 / Changelog
+
+### v2.1.0 — ZCode 4.2.0 适配（跨大版本）
+
+从 3.19.1 直接跳到 4.2.0（asar 385,193,027 → 388,975,364 字节，cjs +265KB）。10 个模块实测全通，两处真漂移。
+
+- 🔧 **zombie-cleanup v1.5.1**：shutdown 锚点第九代 `p(),n(Q1s(_))`（`Rws` → `Q1s`，外层 `p()` 未变）
+- 🔧 **edit-resend-model-fix v7.0.4**：别名第四次漂移，全部由运行时推导接住
+  - target `$R` → `nP`、modelSelection `qc` → `$c`、mode `fj` → `Lj`；zod 绑定仍是 `d`，gate 变量仍是 `p`
+  - renderer 分发器 `Di` → `Ni`、草稿读取器 `ei()` → `Za()`
+  - 🐛 **踩到压缩名复用第二个实例**：`Ni` 在 3.18.0 和 4.2.0 都是分发器，文本完全相同。按文本顺序匹配会命中 3.18.0 分支、注入 4.2.0 已不存在的 `si` → 运行时 ReferenceError → ZCode 起不来。改为运行时探测：先捕获 retry 回调里的真实分发器，再从「被 memo 包装、返回 `{mode,planEnabled,modelSelection}` 的 HOF」反查读取器（4.2.0 是 `CLn` 被 `Za` 包装）。名字全部从文件读，不再按版本枚举
+- ✨ **zombie-cleanup 彻底移除每小时计划任务**：`powershell -WindowStyle Hidden` 实测会先创建可见控制台窗口，约 5 秒后才隐藏——这就是之前「电脑频繁闪一下黑框」的根因，Windows Terminal 下更明显
+  - 改为常驻 daemon（`mcp-cleanup-daemon.ps1`，30 分钟一轮），经 `conhost.exe --headless` 承载，实测 **0 可见窗口**
+  - 单实例靠 lock 文件；inject 时启动、uninject 时按 lock 里的 PID 停掉
+  - 升级时自动 `schtasks /Delete` 清掉旧的 `ZCode-MCP-Zombie-Cleanup`
+  - 🐛 **孤儿判据重写**：旧判据「祖先链里有活 ZCode.exe 就跳过」永远不命中——ZCode 是多进程，每个 MCP 都必有活祖先，实测一年 orphans 恒为 0。新判据按 `(类型, 所属 app-server)` 分组，每组只留最新 1 套，其余视为被取代的重复集。真实环境实测抓到 10 个多余进程（15 个 MCP = 3 套重复）
+- 🔧 **skin-manager v2.3.2**：修滚动条宽度设置失效。4.2.0 收紧了 `*{scrollbar-width:thin}` 与 `scrollbar-color`，这两个标准属性一旦不是 `auto`，Chromium 就回退到标准滚动条并忽略 `::-webkit-scrollbar`，像素宽度覆盖静默失效。改为先重置这两个属性
+- ✨ **其余模块零改动**：route-override 1.0.10、pin 1.0.9、account-switcher 1.0.9、usage-bar 0.9.0、usage-stats-fallback 1.1.1、voice-input 1.2.0、snapshot-kill 1.1.0（上游仍无快照子系统，`[NOT-NEEDED]`）
+  - route-override 额外验证：4.2.0 里 `globalThis.fetch` 从 6 处增到 12 处（SDK 4.0.27 与 4.0.69 并存），惰性引用与 `.bind()` 两种取用形态都被 wrapper 覆盖
+  - usage-stats-fallback 锚点变量 `P` → `A`，语义正则自动跟上（连续第四个版本零改动）
+- 🧪 **360 项测试全绿**（engine 55 + modules 196 + edge 70 + incident 39）；别名白名单补入 4.2.0 的 `nP/$c/Lj`，edit-resend 的测试 mock 更新为 4.2.0 形状
+- 🧪 **真机 4.2.0 端到端**：10 模块注入 / verify / 二次注入幂等 / 卸载 / 6 处写入目标字节级还原
+- 🧪 **真实启动握手**：干净 / 五模块全打 / 还原后三种状态各跑一次 `--prepare-storage` worker，均返回 `storagePrepared`，无 `is not defined`
+- 🧪 **renderer 注入实测**：`return Ni(...)...(Za())`，`Za` 定义在调用点之前（同作用域），卸载后 chunk 字节级还原
 
 ### v2.0.0 — ZCode 3.19.1 适配 + 安装器开场重做
 

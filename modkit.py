@@ -51,7 +51,7 @@ N_ORANGE = "\x1b[38;5;208m"
 AD_URL = "https://sharellm.net/sign-up?aff=wb5b"
 # mod-kit's own version: single machine-readable source (README badge/changelog
 # bump in lockstep). Baked into the skin ui at inject time for the update banner.
-KIT_VERSION = "2.0.0"
+KIT_VERSION = "2.1.0"
 
 # ---------------------------------------------------------------------------
 # language: Chinese systems get Chinese by default, everything else English.
@@ -787,7 +787,8 @@ def find_zcode_root():
 # 3.18.0 (2026-11-10): same four targets; full roundtrip re-validated, no drift.
 # 3.18.2 (2026-11-16): zombie anchor d()/c0s, edit-resend DR + Mi/ii() aliases.
 # 3.19.1 (2026-11-23): zod binding m->d, edit-resend $R/qc/fj + Di/ei(), gate var p.
-VERIFIED_VERSIONS = {"3.12.2", "3.12.3", "3.14.1", "3.14.3", "3.14.4", "3.15.3", "3.16.2", "3.16.3", "3.17.2", "3.18.0", "3.18.2", "3.19.1"}
+# 4.2.0 (2026-12-14): major bump; edit-resend nP/$c/Lj + dispatcher Ni + reader Za().
+VERIFIED_VERSIONS = {"3.12.2", "3.12.3", "3.14.1", "3.14.3", "3.14.4", "3.15.3", "3.16.2", "3.16.3", "3.17.2", "3.18.0", "3.18.2", "3.19.1", "4.2.0"}
 
 
 def read_asar_version(asar_path):

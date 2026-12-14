@@ -114,7 +114,8 @@ def test_schema_alias_resolution():
                        r'b"([A-Za-z$][\w$]*)"\)', src)
     check("all verified alias triples are declared",
           ("PR", "Wc", "H4") in known and ("DR", "Wc", "J4") in known
-          and ("$R", "qc", "fj") in known, str(known))
+          and ("$R", "qc", "fj") in known and ("nP", "$c", "Lj") in known,
+          str(known))
     # Only the BYTE CONSTANTS matter - the comments deliberately name Nl/Cge
     # to explain the incident.
     consts = "\n".join(_const_blocks(src))
@@ -165,7 +166,7 @@ def test_schema_alias_resolution():
     aliases["target"] = t.group(1) if t else "?"
     triple = (aliases["target"], aliases["modelSelection"], aliases["mode"])
     KNOWN = (("PR", "Wc", "H4"), ("DR", "Wc", "J4"),
-             ("$R", "qc", "fj"))
+             ("$R", "qc", "fj"), ("nP", "$c", "Lj"))
     check(f"this cjs's alias triple {triple} is one the module knows",
           triple in KNOWN, str(triple))
     # The modelSelection alias must really be a zod schema in this bundle.
